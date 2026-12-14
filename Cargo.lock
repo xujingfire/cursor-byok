@@ -1241,6 +1241,7 @@ dependencies = [
  "image",
  "include_dir",
  "json5",
+ "jsonc-parser",
  "parking_lot",
  "pem 3.0.6",
  "prost",
@@ -3293,6 +3294,15 @@ checksum = "0348cde6df2b507ba3c3753beba226baba8567af588d6568cdb9877f02c75b60"
 dependencies = [
  "serde",
  "ucd-trie",
+]
+
+[[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

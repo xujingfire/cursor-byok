@@ -46,6 +46,14 @@ Your model API
 
 cursor-byok handles protocol adaptation, model request forwarding, tool-call coordination, and conversation state on your machine. API keys and application settings are stored locally; requests are still sent to the model provider you configure.
 
+### Grok Build reports `Unknown model ID` after an update
+
+If a custom model is still listed and passes its BYOK connection test but chat fails, the Agent may have switched back to HTTP/2. While takeover is enabled and the editor still points to the active BYOK proxy, the service checks the HTTP/1.1 SSE settings every five seconds and repairs them if needed. This also works with the dashboard closed and the app running in the tray.
+
+On macOS and Linux, BYOK also checks the local Grok Build Agent Host's launch mode. After two consecutive mismatches on the same process, BYOK requests a reload only if the host supports an idle check. Active work and pending approvals defer the request for 30 seconds. BYOK checks the replacement process and limits reloads to two until it observes a healthy host. Editor windows stay open.
+
+If the proxy settings were cleared, enable takeover again in the BYOK dashboard. Disable takeover before choosing a different HTTP mode manually.
+
 ## Why This Project
 
 Many Agent products bundle their tool capabilities with a fixed set of models, subscriptions, and billing options, leaving users limited to the channels offered by the platform.

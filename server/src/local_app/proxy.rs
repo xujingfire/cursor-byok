@@ -16,7 +16,7 @@ use crate::{
     Error, Result,
 };
 
-use super::ca::LoadedCa;
+use super::{ca::LoadedCa, settings};
 
 #[derive(Default)]
 pub struct ProxyRuntime {
@@ -24,9 +24,30 @@ pub struct ProxyRuntime {
     port: Option<u16>,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
+    #[cfg(unix)]
+    agent: super::agent_host::Monitor,
+    pub(super) original_transport: settings::TransportPreferences,
 }
 
 impl ProxyRuntime {
+    pub(super) fn transport_ready(&self) -> bool {
+        #[cfg(unix)]
+        return self.agent.ready();
+        #[cfg(not(unix))]
+        true
+    }
+
+    pub(super) async fn check_transport(&mut self, url: &str) -> Result<()> {
+        let home = settings::resolve_home()?;
+        if !settings::ensure_transport(&home, url)? {
+            // Allow the IDE to consume a changed setting and replace the host itself.
+            return Ok(());
+        }
+        #[cfg(unix)]
+        self.agent.check(&home).await?;
+        Ok(())
+    }
+
     pub fn running(&self) -> bool {
         self.task.as_ref().is_some_and(|task| !task.is_finished())
     }
@@ -76,6 +97,13 @@ impl ProxyRuntime {
         Ok((self.url.clone().unwrap(), address.port()))
     }
 
+    pub(super) fn clear_settings(&self) -> Result<()> {
+        if let Some(url) = &self.url {
+            settings::clear_proxy_settings(url, self.original_transport)?;
+        }
+        Ok(())
+    }
+
     pub async fn stop(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -85,6 +113,10 @@ impl ProxyRuntime {
         }
         self.url = None;
         self.port = None;
+        #[cfg(unix)]
+        {
+            self.agent = Default::default();
+        }
     }
 }
 

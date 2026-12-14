@@ -143,12 +143,6 @@ impl App {
         let address = listener.local_addr()?;
         self.registry.web_cache().set_service_addr(address);
         self.harness.set_backend_addr(address);
-        let harness = self.harness.clone();
-        tokio::spawn(async move {
-            if let Err(error) = harness.restore_if_enabled().await {
-                tracing::warn!(%error, "failed to restore Cursor harness on startup");
-            }
-        });
         tracing::info!(%address, "cursor server listening");
         let registry = self.registry;
         let harness = self.harness;
@@ -161,14 +155,16 @@ impl App {
         tokio::pin!(server);
 
         tokio::select! {
+            // Drop the maintenance future before either shutdown path clears the settings.
+            never = harness.maintain() => match never {},
             result = &mut server => {
-                if let Err(error) = harness.disable().await {
+                if let Err(error) = harness.shutdown().await {
                     tracing::warn!(%error, "failed to disable Cursor harness after server stop");
                 }
                 result?
             },
             () = shutdown.cancelled() => {
-                if let Err(error) = harness.disable().await {
+                if let Err(error) = harness.shutdown().await {
                     tracing::warn!(%error, "failed to disable Cursor harness during shutdown");
                 }
                 registry.shutdown().await;

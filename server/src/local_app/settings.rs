@@ -1,4 +1,6 @@
 //! Integrates local application settings.
+mod desktop;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -7,25 +9,21 @@ use std::{
 
 use serde_json::Value;
 
+use self::desktop::Desktop;
 use crate::{Error, Result};
 
 const NO_PROXY_KEY: &str = "http.noProxy";
-const KEYS: [&str; 5] = [
-    "http.proxy",
-    "http.proxyKerberosServicePrincipal",
-    "http.proxySupport",
-    "cursor.general.disableHttp2",
-    "http.experimental.systemCertificatesV2",
-];
+const PROXY_KEY: &str = "http.proxy";
+const PRINCIPAL: &str = "http.proxyKerberosServicePrincipal";
+const SUPPORT: &str = "http.proxySupport";
+const DISABLE_HTTP2: &str = "cursor.general.disableHttp2";
+const DISABLE_SSE: &str = "cursor.general.disableHttp1SSE";
+const SYSTEM_CERTIFICATES: &str = "http.experimental.systemCertificatesV2";
 
 const MACHINE_USE_LOCAL_PROXY_KEY: &str = "http.useLocalProxyConfiguration";
-const MACHINE_MANAGED_KEYS: [&str; 3] = [
-    MACHINE_USE_LOCAL_PROXY_KEY,
-    "http.proxy",
-    "http.proxySupport",
-];
+const MACHINE_MANAGED_KEYS: [&str; 3] = [MACHINE_USE_LOCAL_PROXY_KEY, PROXY_KEY, SUPPORT];
 
-fn resolve_home() -> Result<PathBuf> {
+pub(super) fn resolve_home() -> Result<PathBuf> {
     dirs::home_dir().ok_or_else(|| Error::Config("cannot resolve user home directory".into()))
 }
 
@@ -72,10 +70,6 @@ fn machine_settings_path(home: &Path) -> PathBuf {
     home.join(".cursor-server/data/Machine/settings.json")
 }
 
-fn path() -> Result<PathBuf> {
-    desktop_settings_path(&resolve_home()?)
-}
-
 fn read_at(path: &Path) -> Result<BTreeMap<String, Value>> {
     let data = match fs::read_to_string(path) {
         Ok(data) => data,
@@ -87,21 +81,6 @@ fn read_at(path: &Path) -> Result<BTreeMap<String, Value>> {
     }
     json5::from_str(&data)
         .map_err(|error| Error::Config(format!("parse Cursor settings JSONC: {error}")))
-}
-
-fn read() -> Result<BTreeMap<String, Value>> {
-    read_at(&path()?)
-}
-
-fn write_at(path: &Path, settings: &BTreeMap<String, Value>) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let data = serde_json::to_vec_pretty(settings)?;
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, [data.as_slice(), b"\n"].concat())?;
-    fs::rename(temp, path)?;
-    Ok(())
 }
 
 fn write_machine_at(path: &Path, settings: &BTreeMap<String, Value>) -> Result<()> {
@@ -122,70 +101,134 @@ fn write_machine_at(path: &Path, settings: &BTreeMap<String, Value>) -> Result<(
     }
 }
 
-fn apply_desktop_proxy(settings: &mut BTreeMap<String, Value>, proxy_url: &str) {
-    settings.remove(NO_PROXY_KEY);
-    settings.insert(KEYS[0].into(), Value::String(proxy_url.into()));
-    settings.insert(KEYS[1].into(), Value::String(proxy_url.into()));
-    settings.insert(KEYS[2].into(), Value::String("on".into()));
-    settings.insert(KEYS[3].into(), Value::Bool(true));
-    settings.insert(KEYS[4].into(), Value::Bool(true));
+fn owns_desktop_proxy(settings: &Desktop<'_>, proxy_url: &str) -> bool {
+    settings.get(PROXY_KEY).as_ref().and_then(Value::as_str) == Some(proxy_url)
+        && settings.get(PRINCIPAL).as_ref().and_then(Value::as_str) == Some(proxy_url)
+        && settings.get(SUPPORT).as_ref().and_then(Value::as_str) == Some("on")
+}
+
+fn uses_sse(settings: &Desktop<'_>) -> bool {
+    settings.get(DISABLE_HTTP2) == Some(Value::Bool(true))
+        && settings.get(DISABLE_SSE) != Some(Value::Bool(true))
+}
+
+fn apply_transport(settings: &Desktop<'_>) {
+    settings.set(DISABLE_HTTP2, true);
+    if settings.get(DISABLE_SSE) == Some(Value::Bool(true)) {
+        settings.set(DISABLE_SSE, false);
+    }
+}
+
+/// Only check the running Agent Host once the IDE has had a cycle to reload settings.
+pub(super) fn ensure_transport(home: &Path, proxy_url: &str) -> Result<bool> {
+    let path = desktop_settings_path(home)?;
+    let desktop = Desktop::read(&path)?;
+    if !owns_desktop_proxy(&desktop, proxy_url)
+        || [DISABLE_HTTP2, DISABLE_SSE]
+            .iter()
+            .any(|key| !matches!(desktop.get(key), None | Some(Value::Bool(_))))
+    {
+        return Ok(false);
+    }
+    if uses_sse(&desktop) {
+        return Ok(true);
+    }
+    apply_transport(&desktop);
+    desktop.save()?;
+    tracing::info!("restored Grok Build HTTP/1.1 SSE settings");
+    Ok(false)
 }
 
 fn apply_machine_proxy(settings: &mut BTreeMap<String, Value>, proxy_url: &str) {
     settings.remove(NO_PROXY_KEY);
     settings.insert(MACHINE_USE_LOCAL_PROXY_KEY.into(), Value::Bool(false));
-    settings.insert(KEYS[0].into(), Value::String(proxy_url.into()));
-    settings.insert(KEYS[2].into(), Value::String("override".into()));
-}
-
-fn desktop_settings_match(settings: &BTreeMap<String, Value>, proxy_url: &str) -> bool {
-    settings.get(KEYS[0]) == Some(&Value::String(proxy_url.into()))
-        && settings.get(KEYS[1]) == Some(&Value::String(proxy_url.into()))
-        && settings.get(KEYS[2]) == Some(&Value::String("on".into()))
-        && settings.get(KEYS[3]) == Some(&Value::Bool(true))
-        && settings.get(KEYS[4]) == Some(&Value::Bool(true))
+    settings.insert(PROXY_KEY.into(), Value::String(proxy_url.into()));
+    settings.insert(SUPPORT.into(), Value::String("override".into()));
 }
 
 fn machine_settings_match(settings: &BTreeMap<String, Value>, proxy_url: &str) -> bool {
     settings.get(MACHINE_USE_LOCAL_PROXY_KEY) == Some(&Value::Bool(false))
-        && settings.get(KEYS[0]) == Some(&Value::String(proxy_url.into()))
-        && settings.get(KEYS[2]) == Some(&Value::String("override".into()))
+        && settings.get(PROXY_KEY).and_then(Value::as_str) == Some(proxy_url)
+        && settings.get(SUPPORT).and_then(Value::as_str) == Some("override")
 }
 
-fn write_proxy_settings_at(home: &Path, proxy_url: &str) -> Result<()> {
-    let desktop_path = desktop_settings_path(home)?;
-    let mut desktop = read_at(&desktop_path)?;
-    apply_desktop_proxy(&mut desktop, proxy_url);
-    write_at(&desktop_path, &desktop)?;
+#[derive(Clone, Copy, Default)]
+pub(super) struct TransportPreferences {
+    disable_http2: Option<bool>,
+    disable_sse: Option<bool>,
+}
 
+fn write_proxy_settings_at(home: &Path, proxy_url: &str) -> Result<TransportPreferences> {
+    let desktop_path = desktop_settings_path(home)?;
+    let desktop = Desktop::read(&desktop_path)?;
+    let original = TransportPreferences {
+        disable_http2: desktop.get(DISABLE_HTTP2).and_then(|v| v.as_bool()),
+        disable_sse: desktop.get(DISABLE_SSE).and_then(|v| v.as_bool()),
+    };
+    if !owns_desktop_proxy(&desktop, proxy_url) {
+        desktop.remove(NO_PROXY_KEY);
+    }
+    desktop.set(PROXY_KEY, proxy_url);
+    desktop.set(PRINCIPAL, proxy_url);
+    desktop.set(SUPPORT, "on");
+    desktop.set(SYSTEM_CERTIFICATES, true);
+    apply_transport(&desktop);
+    desktop.save()?;
+
+    // A partially edited Remote SSH file must never strand the local IDE on a dead proxy.
+    if let Err(error) = sync_machine_proxy(home, proxy_url) {
+        tracing::warn!(%error, "could not sync Cursor Remote SSH proxy settings");
+    }
+    Ok(original)
+}
+
+fn sync_machine_proxy(home: &Path, proxy_url: &str) -> Result<()> {
     if cursor_server_present(home) {
         let machine_path = machine_settings_path(home);
         let mut machine = read_at(&machine_path)?;
-        apply_machine_proxy(&mut machine, proxy_url);
-        write_machine_at(&machine_path, &machine)?;
+        if !machine_settings_match(&machine, proxy_url) || machine.contains_key(NO_PROXY_KEY) {
+            apply_machine_proxy(&mut machine, proxy_url);
+            write_machine_at(&machine_path, &machine)?;
+        }
     }
     Ok(())
 }
 
-fn clear_proxy_settings_at(home: &Path) -> Result<()> {
+fn clear_proxy_settings_at(
+    home: &Path,
+    proxy_url: &str,
+    original: TransportPreferences,
+) -> Result<()> {
     let desktop_path = desktop_settings_path(home)?;
-    let mut desktop = read_at(&desktop_path)?;
-    let before = desktop.len();
-    for key in KEYS {
-        desktop.remove(key);
-    }
-    if desktop.len() != before {
-        write_at(&desktop_path, &desktop)?;
+    let desktop = Desktop::read(&desktop_path)?;
+    if owns_desktop_proxy(&desktop, proxy_url) {
+        for key in [PROXY_KEY, PRINCIPAL, SUPPORT] {
+            desktop.remove(key);
+        }
+        if desktop.get(SYSTEM_CERTIFICATES) == Some(Value::Bool(true)) {
+            desktop.remove(SYSTEM_CERTIFICATES);
+        }
+        for (key, managed, previous) in [
+            (DISABLE_HTTP2, true, original.disable_http2),
+            (DISABLE_SSE, false, original.disable_sse),
+        ] {
+            if desktop.get(key) == Some(Value::Bool(managed)) {
+                match previous {
+                    Some(value) => desktop.set(key, value),
+                    None => desktop.remove(key),
+                }
+            }
+        }
+        desktop.save()?;
     }
 
     let machine_path = machine_settings_path(home);
     if machine_path.is_file() {
         let mut machine = read_at(&machine_path)?;
-        let machine_before = machine.len();
-        for key in MACHINE_MANAGED_KEYS {
-            machine.remove(key);
-        }
-        if machine.len() != machine_before {
+        if machine_settings_match(&machine, proxy_url) {
+            for key in MACHINE_MANAGED_KEYS {
+                machine.remove(key);
+            }
             write_machine_at(&machine_path, &machine)?;
         }
     }
@@ -194,43 +237,61 @@ fn clear_proxy_settings_at(home: &Path) -> Result<()> {
 
 fn settings_match_at(home: &Path, proxy_url: &str) -> Result<bool> {
     let desktop_path = desktop_settings_path(home)?;
-    let desktop = read_at(&desktop_path)?;
-    if !desktop_settings_match(&desktop, proxy_url) {
+    let desktop = Desktop::read(&desktop_path)?;
+    if !owns_desktop_proxy(&desktop, proxy_url)
+        || !uses_sse(&desktop)
+        || desktop.get(SYSTEM_CERTIFICATES) != Some(Value::Bool(true))
+    {
         return Ok(false);
     }
     if cursor_server_present(home) {
         let machine_path = machine_settings_path(home);
-        let machine = read_at(&machine_path)?;
-        return Ok(machine_settings_match(&machine, proxy_url));
+        return Ok(
+            read_at(&machine_path).is_ok_and(|machine| machine_settings_match(&machine, proxy_url))
+        );
     }
     Ok(true)
 }
 
-pub fn write_proxy_settings(proxy_url: &str) -> Result<()> {
+pub(super) fn write_proxy_settings(proxy_url: &str) -> Result<TransportPreferences> {
     write_proxy_settings_at(&resolve_home()?, proxy_url)
 }
 
-pub fn clear_proxy_settings() -> Result<()> {
-    clear_proxy_settings_at(&resolve_home()?)
+pub(super) fn clear_proxy_settings(proxy_url: &str, original: TransportPreferences) -> Result<()> {
+    clear_proxy_settings_at(&resolve_home()?, proxy_url, original)
 }
 
-pub fn settings_match(proxy_url: &str) -> Result<bool> {
-    settings_match_at(&resolve_home()?, proxy_url)
+pub fn refresh_settings(proxy_url: &str) -> Result<bool> {
+    let home = resolve_home()?;
+    if settings_match_at(&home, proxy_url)? {
+        return Ok(true);
+    }
+    // Remote SSH may have been installed since startup. Only resync on a
+    // status refresh and while the desktop still uses our proxy.
+    if !owns_desktop_proxy(&Desktop::read(&desktop_settings_path(&home)?)?, proxy_url) {
+        return Ok(false);
+    }
+    write_proxy_settings_at(&home, proxy_url)?;
+    settings_match_at(&home, proxy_url)
 }
 
 pub fn clear_stale_managed_settings() -> Result<()> {
-    let settings = read()?;
-    let managed_signature = settings.get(KEYS[2]) == Some(&Value::String("on".into()))
-        && settings.get(KEYS[3]) == Some(&Value::Bool(true))
-        && settings.get(KEYS[4]) == Some(&Value::Bool(true));
-    let loopback = settings
-        .get(KEYS[0])
-        .and_then(Value::as_str)
-        .and_then(|value| value.parse::<reqwest::Url>().ok())
+    let home = resolve_home()?;
+    let path = desktop_settings_path(&home)?;
+    let settings = Desktop::read(&path)?;
+    let Some(Value::String(proxy_url)) = settings.get(PROXY_KEY) else {
+        return Ok(());
+    };
+    let loopback = proxy_url
+        .parse::<reqwest::Url>()
+        .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
-        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1"));
-    if managed_signature && loopback {
-        clear_proxy_settings()?;
+        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]"));
+    if loopback
+        && owns_desktop_proxy(&settings, &proxy_url)
+        && settings.get(SYSTEM_CERTIFICATES) == Some(Value::Bool(true))
+    {
+        clear_proxy_settings_at(&home, &proxy_url, TransportPreferences::default())?;
     }
     Ok(())
 }
@@ -246,6 +307,145 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    const OWNED: &str = r#"{
+  // Keep my editor settings and comments.
+  "editor.fontSize": 17,
+  "http.proxy": "http://127.0.0.1:18789",
+  "http.proxyKerberosServicePrincipal": "http://127.0.0.1:18789",
+  "http.proxySupport": "on",
+  "http.noProxy": ["example.org"], // keep this too
+}"#;
+
+    fn write_desktop(home: &Path, data: &str) -> PathBuf {
+        let path = desktop_settings_path(home).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    }
+
+    #[test]
+    fn missing_http2_flag_repairs_only_desktop_transport_then_waits_one_cycle() {
+        let home = tempfile::tempdir().unwrap();
+        let path = write_desktop(home.path(), OWNED);
+        let machine = machine_settings_path(home.path());
+        fs::create_dir_all(machine.parent().unwrap()).unwrap();
+        fs::write(&machine, "// currently being edited\n{").unwrap();
+
+        assert!(!ensure_transport(home.path(), PROXY).unwrap());
+        let repaired = fs::read_to_string(&path).unwrap();
+        assert!(repaired.contains("// Keep my editor settings and comments."));
+        assert!(repaired.contains(r#""http.noProxy": ["example.org"], // keep this too"#));
+        let mut expected: BTreeMap<String, Value> = json5::from_str(OWNED).unwrap();
+        expected.insert(DISABLE_HTTP2.into(), json!(true));
+        assert_eq!(read_at(&path).unwrap(), expected);
+        assert!(ensure_transport(home.path(), PROXY).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), repaired);
+        assert_eq!(
+            fs::read_to_string(&machine).unwrap(),
+            "// currently being edited\n{"
+        );
+    }
+
+    #[test]
+    fn explicit_takeover_and_repair_select_http11_sse_and_keep_unrelated_jsonc() {
+        let home = tempfile::tempdir().unwrap();
+        let path = write_desktop(
+            home.path(),
+            r#"{
+  // user preference
+  "editor.fontSize": 17,
+  "cursor.general.disableHttp1SSE": true,
+}"#,
+        );
+        let original = write_proxy_settings_at(home.path(), PROXY).unwrap();
+        assert!(settings_match_at(home.path(), PROXY).unwrap());
+        assert_eq!(
+            read_at(&path).unwrap().get(DISABLE_SSE),
+            Some(&json!(false))
+        );
+        let current = fs::read_to_string(&path).unwrap();
+        let changed = current
+            .replace(
+                r#""cursor.general.disableHttp2": true"#,
+                r#""cursor.general.disableHttp2": false"#,
+            )
+            .replace(
+                r#""cursor.general.disableHttp1SSE": false"#,
+                r#""cursor.general.disableHttp1SSE": true"#,
+            );
+        fs::write(&path, &changed).unwrap();
+        assert!(!settings_match_at(home.path(), PROXY).unwrap());
+        assert!(!ensure_transport(home.path(), PROXY).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), current);
+        clear_proxy_settings_at(home.path(), PROXY, original).unwrap();
+        assert_eq!(read_at(&path).unwrap().get(DISABLE_SSE), Some(&json!(true)));
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("// user preference"));
+        assert!(!read_at(&path).unwrap().contains_key(PROXY_KEY));
+        assert!(!ensure_transport(home.path(), PROXY).unwrap());
+    }
+
+    #[test]
+    fn repair_and_cleanup_skip_missing_or_unowned_settings() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(!ensure_transport(home.path(), PROXY).unwrap());
+        assert!(!desktop_settings_path(home.path()).unwrap().exists());
+        for changed in [
+            OWNED.replacen(PROXY, "http://127.0.0.1:1", 1),
+            OWNED.replace(PRINCIPAL, "anotherSetting"),
+            OWNED.replace("\"on\"", "\"override\""),
+        ] {
+            let path = write_desktop(home.path(), &changed);
+            assert!(!ensure_transport(home.path(), PROXY).unwrap());
+            clear_proxy_settings_at(home.path(), PROXY, TransportPreferences::default()).unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), changed);
+        }
+    }
+
+    #[test]
+    fn repair_does_not_overwrite_invalid_or_concurrently_changed_settings() {
+        let home = tempfile::tempdir().unwrap();
+        let path = write_desktop(home.path(), OWNED);
+        let desktop = Desktop::read(&path).unwrap();
+        apply_transport(&desktop);
+        fs::write(&path, "{").unwrap();
+        assert!(desktop.save().is_err());
+        assert!(ensure_transport(home.path(), PROXY).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "{");
+        let ambiguous = OWNED.replace('}', r#""http.proxy": "http://localhost:8000"}"#);
+        let path = write_desktop(home.path(), &ambiguous);
+        assert!(ensure_transport(home.path(), PROXY).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), ambiguous);
+    }
+
+    #[test]
+    fn invalid_machine_file_does_not_disable_the_desktop_proxy() {
+        let home = tempfile::tempdir().unwrap();
+        let machine = machine_settings_path(home.path());
+        fs::create_dir_all(machine.parent().unwrap()).unwrap();
+        fs::write(&machine, "{").unwrap();
+        write_proxy_settings_at(home.path(), PROXY).unwrap();
+        assert!(ensure_transport(home.path(), PROXY).unwrap());
+        assert!(!settings_match_at(home.path(), PROXY).unwrap());
+        assert_eq!(fs::read_to_string(machine).unwrap(), "{");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn desktop_repairs_preserve_file_permissions_and_matching_settings_are_not_rewritten() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let home = tempfile::tempdir().unwrap();
+        let path = write_desktop(home.path(), OWNED);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        write_proxy_settings_at(home.path(), PROXY).unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
+        write_proxy_settings_at(home.path(), PROXY).unwrap();
+        assert!(ensure_transport(home.path(), PROXY).unwrap());
+        assert_eq!(fs::metadata(path).unwrap().ino(), metadata.ino());
+    }
 
     #[test]
     fn without_cursor_server_does_not_create_it() {
@@ -327,9 +527,9 @@ mod tests {
             machine.get(MACHINE_USE_LOCAL_PROXY_KEY),
             Some(&Value::Bool(false))
         );
-        assert_eq!(machine.get(KEYS[0]), Some(&Value::String(PROXY.into())));
+        assert_eq!(machine.get(PROXY_KEY), Some(&Value::String(PROXY.into())));
         assert_eq!(
-            machine.get(KEYS[2]),
+            machine.get(SUPPORT),
             Some(&Value::String("override".into()))
         );
     }
@@ -349,7 +549,7 @@ mod tests {
         assert!(settings_match_at(home.path(), PROXY).unwrap());
 
         let mut machine = read_at(&machine_settings_path(home.path())).unwrap();
-        machine.insert(KEYS[0].into(), Value::String("http://127.0.0.1:1".into()));
+        machine.insert(PROXY_KEY.into(), Value::String("http://127.0.0.1:1".into()));
         write_machine_at(&machine_settings_path(home.path()), &machine).unwrap();
         assert!(!settings_match_at(home.path(), PROXY).unwrap());
     }
@@ -367,7 +567,7 @@ mod tests {
         .unwrap();
         write_proxy_settings_at(home.path(), PROXY).unwrap();
 
-        clear_proxy_settings_at(home.path()).unwrap();
+        clear_proxy_settings_at(home.path(), PROXY, TransportPreferences::default()).unwrap();
 
         let machine: BTreeMap<String, Value> =
             json5::from_str(&fs::read_to_string(&machine_path).unwrap()).unwrap();
