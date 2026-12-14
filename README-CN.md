@@ -4,9 +4,9 @@
 
 在 Cursor 中使用你自己的模型 API。
 
-[下载](https://github.com/leehainuo/cursor-byok/releases) · [提交问题](https://github.com/leehainuo/cursor-byok/issues) · [English](./README.md)
+[下载](https://github.com/xujingfire/cursor-byok/releases) · [提交问题](https://github.com/leehainuo/cursor-byok/issues) · [English](./README.md)
 
-[![Release](https://img.shields.io/github/v/release/leehainuo/cursor-byok?style=flat-square)](https://github.com/leehainuo/cursor-byok/releases)
+[![Release](https://img.shields.io/github/v/release/xujingfire/cursor-byok?style=flat-square)](https://github.com/xujingfire/cursor-byok/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square)
 

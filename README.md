@@ -4,9 +4,9 @@
 
 Bring your own model APIs to Cursor.
 
-[Download](https://github.com/leehainuo/cursor-byok/releases) · [Report an Issue](https://github.com/leehainuo/cursor-byok/issues) · [中文说明](./README-CN.md)
+[Download](https://github.com/xujingfire/cursor-byok/releases) · [Report an Issue](https://github.com/leehainuo/cursor-byok/issues) · [中文说明](./README-CN.md)
 
-[![Release](https://img.shields.io/github/v/release/leehainuo/cursor-byok?style=flat-square)](https://github.com/leehainuo/cursor-byok/releases)
+[![Release](https://img.shields.io/github/v/release/xujingfire/cursor-byok?style=flat-square)](https://github.com/xujingfire/cursor-byok/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey?style=flat-square)
 

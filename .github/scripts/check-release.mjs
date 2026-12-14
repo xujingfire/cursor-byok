@@ -30,6 +30,13 @@ const repository = desktop.repository.url
   .replace(/^git\+https:\/\/github\.com\//, "")
   .replace(/\.git$/, "");
 assert.match(repository, /^[\w.-]+\/[\w.-]+$/, "invalid project repository");
+if (process.env.GITHUB_REPOSITORY) {
+  assert.equal(
+    repository.toLowerCase(),
+    process.env.GITHUB_REPOSITORY.toLowerCase(),
+    "desktop updater must target the repository running the release checks",
+  );
+}
 const releases = `https://github.com/${repository}/releases/latest/download`;
 assert.deepEqual(tauri.plugins.updater.endpoints, [`${releases}/latest.json`]);
 assert.ok(
