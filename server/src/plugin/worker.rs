@@ -508,7 +508,7 @@ impl HostContext {
             .as_ref()
             .is_some_and(|state| state.allowed_origins.contains(&origin));
         let allowed_static_host = url.scheme() == "https" && self.network_hosts.contains(&host);
-        if !allowed_static_host && !(self.resource_origin && allowed_origin) {
+        if !(allowed_static_host || self.resource_origin && allowed_origin) {
             if url.scheme() != "https" && !self.resource_origin {
                 return Err(Error::Config(
                     "plugin network URL must be HTTPS without credentials".into(),
